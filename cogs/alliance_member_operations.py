@@ -737,6 +737,13 @@ class ManageMembersView(MemberListView):
         bulk_btn.callback = self._on_bulk_edit
         self.add_item(bulk_btn)
 
+        sync_btn = discord.ui.Button(
+            label="Sync from API", emoji=theme.retryIcon,
+            style=discord.ButtonStyle.success, row=4,
+        )
+        sync_btn.callback = self._on_sync_api
+        self.add_item(sync_btn)
+
         back_btn = discord.ui.Button(
             label="Back", emoji=theme.backIcon,
             style=discord.ButtonStyle.secondary, row=4,
@@ -758,6 +765,31 @@ class ManageMembersView(MemberListView):
 
     async def _on_add_members(self, interaction: discord.Interaction):
         await interaction.response.send_modal(AddMemberModal(self.alliance_id))
+
+    async def _on_sync_api(self, interaction: discord.Interaction):
+        # Imported here: mightpulse_sync imports helpers from this module.
+        from .mightpulse_sync import SyncPanelView
+        panel = SyncPanelView(self)
+        await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
+
+    async def reload_all(self):
+        """Re-read the member list after members were added or removed elsewhere."""
+        with sqlite3.connect('db/users.sqlite', timeout=30.0) as db:
+            rows = db.execute(
+                "SELECT fid, nickname, furnace_lv, kid FROM users WHERE alliance = ?",
+                (str(self.alliance_id),)).fetchall()
+        self.all_members = [
+            {'fid': fid, 'nickname': nick or '', 'furnace_lv': fl or 0, 'kid': kid}
+            for fid, nick, fl, kid in rows
+        ]
+        self.pending_selections &= {m['fid'] for m in self.all_members}
+        self._load_power()
+        self._build_components()
+        if self.message:
+            try:
+                await self.message.edit(embed=self.build_embed(), view=self)
+            except discord.HTTPException:
+                pass
 
     async def _on_import(self, interaction: discord.Interaction):
         """Bulk-add members from an uploaded .csv (no paste size limit)."""

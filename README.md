@@ -30,3 +30,9 @@ A separate schedule from Appointment, filled automatically: governors post free-
 | `GEMINI_API_KEY` | yes, for this feature only | A free API key from [Google AI Studio](https://aistudio.google.com/apikey). Without it, every other bot feature (including the Appointment schedule and the web portal) still works normally — only Generate Schedule will show an error until it's set. |
 
 This is unrelated to a Claude subscription — Claude Pro doesn't grant API access, so this feature uses Gemini's free tier instead.
+
+## 🔁 Alliance roster sync (optional)
+
+**Manage Members → Sync from API** pulls an alliance's roster from [MightPulse](https://api.mightpulse.com/). It adds new members and updates names, Town Center levels, kingdoms and power. Members no longer in the roster are listed, and only removed if an admin confirms.
+
+Open **Setup** there to enter the kingdom number, alliance tag and (global admins only) your MightPulse API key. After the first successful sync it repeats every 30 days and reports to the alliance's log channel, or to the bot owner by DM if none is set.
