@@ -50,3 +50,23 @@ def test_several_alliances_ask_which_one(monkeypatch):
     action.assert_not_called()
     view = interaction.response.send_message.await_args.kwargs["view"]
     assert [o.label for o in view.select.options] == ["A", "B"]
+
+
+@pytest.mark.parametrize("kingdoms,asks", [({1: 911, 2: 911}, False), ({1: 911, 2: 912}, True)])
+def test_event_results_only_asks_when_kingdoms_differ(monkeypatch, kingdoms, asks):
+    monkeypatch.setattr(shortcuts, "admin_alliances", lambda i: [(1, "A"), (2, "B")])
+    monkeypatch.setattr(shortcuts, "our_kingdom", kingdoms.get)
+    opened = AsyncMock()
+    monkeypatch.setattr(shortcuts.InsightsView, "open_events", opened)
+    interaction = make_interaction()
+
+    async def run():
+        cog = shortcuts.Shortcuts(MagicMock())
+        await cog.event_results.callback(cog, interaction)
+    asyncio.run(run())
+
+    if asks:
+        opened.assert_not_called()
+        assert interaction.response.send_message.await_args.kwargs["view"].select
+    else:
+        opened.assert_awaited_once_with(interaction, [1, 2])

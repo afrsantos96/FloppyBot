@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 import discord
 
 from .bot_level_mapping import parse_state
-from .mightpulse_sync import (API_BASE, ApiError, _member_label, alliance_name, api_get,
+from .mightpulse_sync import (API_BASE, ApiError, _member_label, api_get,
                               get_alliance_setup, get_api_key, home_kingdom)
 from .pimp_my_bot import theme
 
@@ -393,13 +393,16 @@ async def fetch_event_list(alliance_id: int) -> list[dict]:
     return events
 
 
-async def fetch_event_results(alliance_id: int, event: dict) -> tuple[list, list]:
-    """(our members' placements, the whole kingdom's boards) from one request."""
-    key, kid = require_key(), our_kingdom(alliance_id)
+async def fetch_event_results(alliance_ids: list, event: dict) -> tuple[list, list]:
+    """(our members' placements, the whole kingdom's boards) from one request.
+    The alliances must share a kingdom."""
+    key, kid = require_key(), our_kingdom(alliance_ids[0])
     payload = await api_get(
         key, f"{API_BASE}/kingdoms/{kid}/event-scores/{event['event']}/{event['date_key']}?board=all",
         messages=NO_BOARDS)
-    members = await asyncio.to_thread(members_of, alliance_id)
+    members = {}
+    for alliance_id in alliance_ids:
+        members.update(await asyncio.to_thread(members_of, alliance_id))
     return event_placements(payload, members), full_boards(payload, members, kid)
 
 
@@ -607,9 +610,9 @@ class EventResultView(ReportView):
 
 
 class EventPickView(_OwnedView):
-    def __init__(self, author_id, alliance_id, events):
+    def __init__(self, author_id, alliance_ids, name, events):
         super().__init__(author_id)
-        self.alliance_id = alliance_id
+        self.alliance_ids, self.name = alliance_ids, name
         self.events = events[:25]
         self.select = discord.ui.Select(placeholder="Pick an event", options=[
             discord.SelectOption(label=e["name"][:100], value=str(i),
@@ -622,12 +625,11 @@ class EventPickView(_OwnedView):
         await interaction.response.defer(ephemeral=True, thinking=True)
         event = self.events[int(self.select.values[0])]
         try:
-            ours, everyone = await fetch_event_results(self.alliance_id, event)
+            ours, everyone = await fetch_event_results(self.alliance_ids, event)
         except ApiError as e:
             await interaction.followup.send(f"{theme.deniedIcon} {e}", ephemeral=True)
             return
-        name = await asyncio.to_thread(alliance_name, self.alliance_id)
-        view = EventResultView(self.author_id, event, name, ours, everyone)
+        view = EventResultView(self.author_id, event, self.name, ours, everyone)
         await interaction.followup.send(embed=view.embed(), view=view, ephemeral=True)
 
 
@@ -710,7 +712,8 @@ class InsightsView(_OwnedView):
             choices={k: f"Sort by {v}" for k, v in TROOP_TYPES.items()},
             update=lambda: update_troops(self.alliance_id)))
 
-    async def open_events(self, interaction):
+    async def open_events(self, interaction, alliance_ids=None):
+        """`alliance_ids` lists several same-kingdom alliances to show together."""
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             events = await fetch_event_list(self.alliance_id)
@@ -718,7 +721,8 @@ class InsightsView(_OwnedView):
             await interaction.followup.send(f"{theme.deniedIcon} {e}", ephemeral=True)
             return
         await interaction.followup.send(
-            "Which event?", view=EventPickView(self.author_id, self.alliance_id, events), ephemeral=True)
+            "Which event?", view=EventPickView(
+                self.author_id, alliance_ids or [self.alliance_id], self.name, events), ephemeral=True)
 
     async def _on_scout(self, interaction):
         await interaction.response.send_modal(ScoutModal(self.author_id, self.alliance_id))

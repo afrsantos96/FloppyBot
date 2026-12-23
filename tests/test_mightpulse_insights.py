@@ -130,7 +130,7 @@ def test_views_build_and_page():
         big.to_components()
         assert "Page 1/3" == big.embed().footer.text
         insights.ReportView(5, menu._load_troops, choices={"infantry": "Sort by Infantry"}).to_components()
-        insights.EventPickView(5, 1, [{"event": "all_out", "date_key": "a_b", "name": "All Out"}]).to_components()
+        insights.EventPickView(5, [1], "Nightmare", [{"event": "all_out", "date_key": "a_b", "name": "All Out"}]).to_components()
 
     asyncio.run(run())
 

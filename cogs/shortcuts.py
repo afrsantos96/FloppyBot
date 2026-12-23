@@ -29,6 +29,13 @@ def admin_alliances(interaction: discord.Interaction) -> list[tuple]:
     return alliances
 
 
+def share_a_kingdom(alliances: list[tuple]) -> bool:
+    try:
+        return len({our_kingdom(aid) for aid, _ in alliances}) == 1
+    except ApiError:
+        return False  # an alliance has no kingdom set
+
+
 async def _deny(interaction, text):
     await interaction.response.send_message(f"{theme.deniedIcon} {text}", ephemeral=True)
 
@@ -126,6 +133,13 @@ class Shortcuts(commands.Cog):
     @app_commands.autocomplete(alliance=alliance_autocomplete)
     @app_commands.guild_only()
     async def event_results(self, interaction: discord.Interaction, alliance: int = None):
+        # Events are kingdom-wide, so alliances in one kingdom can be listed together.
+        alliances = admin_alliances(interaction)
+        if alliance is None and len(alliances) > 1 and share_a_kingdom(alliances):
+            names = " + ".join(name for _, name in alliances)
+            menu = InsightsView(self._target(interaction, alliances[0][0], names[:100]))
+            await menu.open_events(interaction, [aid for aid, _ in alliances])
+            return
         await self._insight(interaction, alliance, "open_events")
 
     @app_commands.command(name="scout", description="Compare another kingdom with yours")
@@ -150,12 +164,8 @@ class Shortcuts(commands.Cog):
 
         # Alliances in the same kingdom give the same comparison, so don't ask which one.
         alliances = admin_alliances(interaction)
-        if alliance is None and len(alliances) > 1:
-            try:
-                if len({our_kingdom(aid) for aid, _ in alliances}) == 1:
-                    alliance = alliances[0][0]
-            except ApiError:
-                pass  # an alliance has no kingdom set; let the admin pick
+        if alliance is None and len(alliances) > 1 and share_a_kingdom(alliances):
+            alliance = alliances[0][0]
         await self._with_alliance(interaction, alliance, open_screen)
 
     @app_commands.command(name="appointments", description="Open the Appointment schedule menu")
