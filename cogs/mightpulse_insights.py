@@ -341,6 +341,38 @@ def placement_lines(boards: list[tuple]) -> list[str]:
     return lines
 
 
+def full_boards(payload, members: dict, our_kid: int) -> list[tuple]:
+    """(board name, lines) for every board with everyone on it; our members are bold."""
+    result = []
+    for board in payload.get("boards") or []:
+        if not isinstance(board, dict):
+            continue
+        lines = []
+        for row in board.get("rows") or []:
+            if not isinstance(row, dict):
+                continue
+            prefix = f"`#{row.get('rank')}`"
+            score = short_number(row.get("score"))
+            fid = row.get("governor_id")
+            if fid is None and row.get("kingdom") is not None:  # kingdom-against-kingdom board
+                who = f"Kingdom #{row['kingdom']}"
+                if row["kingdom"] == our_kid:
+                    who = f"**{who}**"
+                lines.append(f"{prefix} {who} {score}")
+                continue
+            current = row.get("current") if isinstance(row.get("current"), dict) else {}
+            name = discord.utils.escape_markdown(str(current.get("nick_name") or fid or "?"))
+            if str(fid or "").isdigit() and int(fid) in members:
+                name = f"**{name}**"
+            tag = f" [{current['alliance_abbr']}]" if current.get("alliance_abbr") else ""
+            kid = current.get("kingdom")
+            where = f" #{kid}" if kid and kid != our_kid else ""
+            lines.append(f"{prefix} {name}{tag}{where} {score}")
+        if lines:
+            result.append((str(board.get("name") or board.get("key") or "Ranking"), lines))
+    return result
+
+
 def our_kingdom(alliance_id: int) -> int:
     setup = get_alliance_setup(alliance_id)
     kid = (setup or {}).get("kid") or home_kingdom(alliance_id)
@@ -361,12 +393,14 @@ async def fetch_event_list(alliance_id: int) -> list[dict]:
     return events
 
 
-async def fetch_event_results(alliance_id: int, event: dict) -> list[tuple]:
+async def fetch_event_results(alliance_id: int, event: dict) -> tuple[list, list]:
+    """(our members' placements, the whole kingdom's boards) from one request."""
     key, kid = require_key(), our_kingdom(alliance_id)
     payload = await api_get(
         key, f"{API_BASE}/kingdoms/{kid}/event-scores/{event['event']}/{event['date_key']}?board=all",
         messages=NO_BOARDS)
-    return event_placements(payload, await asyncio.to_thread(members_of, alliance_id))
+    members = await asyncio.to_thread(members_of, alliance_id)
+    return event_placements(payload, members), full_boards(payload, members, kid)
 
 
 # ── kingdom scouting ─────────────────────────────────────────────────────
@@ -533,6 +567,45 @@ class ShareView(_OwnedView):
         await share(interaction, self.shared)
 
 
+class EventResultView(ReportView):
+    """One event, switchable between our members and the whole kingdom."""
+
+    def __init__(self, author_id, event, alliance, ours, everyone):
+        self.event, self.alliance = event, alliance
+        self.ours, self.boards = ours, everyone
+        self.whole_kingdom = False
+        super().__init__(author_id, self._content)
+
+    def _content(self, choice):
+        when = self.event["date_key"].replace("_", " to ")
+        if self.whole_kingdom:
+            if not self.boards:
+                return (f"{theme.medalIcon} {self.event['name']}", f"{when}. No leaderboard saved.", [])
+            name, lines = self.boards[int(choice or 0)]
+            return (f"{theme.medalIcon} {self.event['name']}: whole kingdom",
+                    f"{when}. **{name}**. Your members are in bold.", lines)
+        header = f"{when}. Only members in the kingdom's leaderboards are listed."
+        if not self.ours:
+            header += "\n\nNone of your members placed."
+        return (f"{theme.medalIcon} {self.event['name']}: {self.alliance}", header,
+                placement_lines(self.ours))
+
+    def refresh(self):
+        self.choices = {}
+        if self.whole_kingdom and len(self.boards) > 1:
+            self.choices = {str(i): name[:100] for i, (name, _) in enumerate(self.boards[:25])}
+        if self.choice not in self.choices:
+            self.choice = next(iter(self.choices), None)
+        super().refresh()
+        self.button("My Alliance" if self.whole_kingdom else "Whole Kingdom", self._on_scope,
+                    emoji=theme.membersIcon if self.whole_kingdom else theme.globeIcon)
+
+    async def _on_scope(self, interaction):
+        self.whole_kingdom = not self.whole_kingdom
+        self.page = 0
+        await self._redraw(interaction)
+
+
 class EventPickView(_OwnedView):
     def __init__(self, author_id, alliance_id, events):
         super().__init__(author_id)
@@ -549,17 +622,12 @@ class EventPickView(_OwnedView):
         await interaction.response.defer(ephemeral=True, thinking=True)
         event = self.events[int(self.select.values[0])]
         try:
-            boards = await fetch_event_results(self.alliance_id, event)
+            ours, everyone = await fetch_event_results(self.alliance_id, event)
         except ApiError as e:
             await interaction.followup.send(f"{theme.deniedIcon} {e}", ephemeral=True)
             return
         name = await asyncio.to_thread(alliance_name, self.alliance_id)
-        header = (f"{event['date_key'].replace('_', ' to ')}. Only members in the kingdom's "
-                  "leaderboards are listed.")
-        if not boards:
-            header += "\n\nNone of your members placed."
-        content = (f"{theme.medalIcon} {event['name']}: {name}", header, placement_lines(boards))
-        view = ReportView(self.author_id, lambda _: content)
+        view = EventResultView(self.author_id, event, name, ours, everyone)
         await interaction.followup.send(embed=view.embed(), view=view, ephemeral=True)
 
 

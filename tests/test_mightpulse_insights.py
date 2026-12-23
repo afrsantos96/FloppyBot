@@ -138,3 +138,46 @@ def test_views_build_and_page():
 def test_rate_limit_delay():
     assert sync._retry_delay("12") == 12 and sync._retry_delay(None) == 60
     assert sync._retry_delay("9999") == 65
+
+
+def test_event_view_switches_to_the_whole_kingdom():
+    payload = {"boards": [
+        {"name": "Overall", "rows": [
+            {"rank": r, "score": 1000 - r, "governor_id": 2 if r == 30 else 500 + r,
+             "current": {"nick_name": "Bob" if r == 30 else f"P{r}", "kingdom": 911, "alliance_abbr": "NMR"}}
+            for r in range(1, 46)]},
+        {"name": "Kingdoms", "rows": [{"rank": 1, "kingdom": 912, "score": 50},
+                                      {"rank": 2, "kingdom": 911, "score": 40}]},
+    ]}
+    members = insights.members_of(1)
+    everyone = insights.full_boards(payload, members, 911)
+    assert everyone[0][1][29] == "`#30` **Bob** [NMR] 970"
+    assert everyone[1][1] == ["`#1` Kingdom #912 50", "`#2` **Kingdom #911** 40"]
+    cross = insights.full_boards({"boards": [{"rows": [
+        {"rank": 1, "score": 5, "governor_id": 7, "current": {"nick_name": "Far", "kingdom": 912}}]}]},
+        members, 911)
+    assert cross[0][1] == ["`#1` Far #912 5"]
+
+    async def run():
+        view = insights.EventResultView(
+            5, {"name": "All Out", "date_key": "a_b"}, "Nightmare",
+            insights.event_placements(payload, members), everyone)
+        labels = lambda: [getattr(c, "label", None) for c in view.children]
+        assert "Whole Kingdom" in labels() and "Nightmare" in view.embed().title
+        assert not any(type(c).__name__ == "Select" for c in view.children)
+
+        view.whole_kingdom = True
+        view.refresh()
+        view.to_components()
+        assert "My Alliance" in labels() and view.embed().footer.text == "Page 1/3"
+        select = next(c for c in view.children if type(c).__name__ == "Select")
+        assert [o.label for o in select.options] == ["Overall", "Kingdoms"]
+        view.choice = "1"
+        view.refresh()
+        assert "Kingdom #912" in view.embed().description
+
+        view.whole_kingdom = False
+        view.refresh()
+        assert "Nightmare" in view.embed().title and view.choice is None
+
+    asyncio.run(run())
