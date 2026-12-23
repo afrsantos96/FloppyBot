@@ -596,9 +596,9 @@ class InsightsView(_OwnedView):
         self.alliance_id = int(members_view.alliance_id)
         self.name = members_view.alliance_name
         primary = discord.ButtonStyle.primary
-        self.button("Member Stats", self._on_stats, emoji=theme.chartIcon, style=primary, row=0)
-        self.button("Troop Tiers", self._on_troops, emoji=theme.trainingIcon, style=primary, row=0)
-        self.button("Event Results", self._on_events, emoji=theme.medalIcon, style=primary, row=0)
+        self.button("Member Stats", self.open_stats, emoji=theme.chartIcon, style=primary, row=0)
+        self.button("Troop Tiers", self.open_troops, emoji=theme.trainingIcon, style=primary, row=0)
+        self.button("Event Results", self.open_events, emoji=theme.medalIcon, style=primary, row=0)
         self.button("Scout Kingdom", self._on_scout, emoji=theme.searchIcon, style=primary, row=0)
 
     def embed(self) -> discord.Embed:
@@ -631,18 +631,18 @@ class InsightsView(_OwnedView):
     async def _open(self, interaction, view):
         await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
 
-    async def _on_stats(self, interaction):
+    async def open_stats(self, interaction):
         await self._open(interaction, ReportView(
             self.author_id, self._load_stats, choices=STAT_METRICS,
             update=lambda: update_stats(self.alliance_id)))
 
-    async def _on_troops(self, interaction):
+    async def open_troops(self, interaction):
         await self._open(interaction, ReportView(
             self.author_id, self._load_troops,
             choices={k: f"Sort by {v}" for k, v in TROOP_TYPES.items()},
             update=lambda: update_troops(self.alliance_id)))
 
-    async def _on_events(self, interaction):
+    async def open_events(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             events = await fetch_event_list(self.alliance_id)
