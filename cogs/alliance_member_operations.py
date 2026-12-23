@@ -744,6 +744,13 @@ class ManageMembersView(MemberListView):
         sync_btn.callback = self._on_sync_api
         self.add_item(sync_btn)
 
+        insights_btn = discord.ui.Button(
+            label="Insights", emoji=theme.chartIcon,
+            style=discord.ButtonStyle.primary, row=4,
+        )
+        insights_btn.callback = self._on_insights
+        self.add_item(insights_btn)
+
         back_btn = discord.ui.Button(
             label="Back", emoji=theme.backIcon,
             style=discord.ButtonStyle.secondary, row=4,
@@ -771,6 +778,11 @@ class ManageMembersView(MemberListView):
         from .mightpulse_sync import SyncPanelView
         panel = SyncPanelView(self)
         await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
+
+    async def _on_insights(self, interaction: discord.Interaction):
+        from .mightpulse_insights import InsightsView
+        view = InsightsView(self)
+        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
 
     async def reload_all(self):
         """Re-read the member list after members were added or removed elsewhere."""

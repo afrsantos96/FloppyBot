@@ -37,7 +37,7 @@ RETRY_AFTER_FAILURE = timedelta(days=1)
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=100)
 
 
-class RosterError(Exception):
+class ApiError(Exception):
     """A sync that can't go ahead; the message is shown to the admin."""
 
 
@@ -70,7 +70,7 @@ def _positive_int(value):
 def parse_roster(payload) -> tuple[list[dict], int | None]:
     """(members, expected member count) from a roster answer."""
     if not isinstance(payload, dict):
-        raise RosterError("MightPulse sent an answer the bot couldn't read.")
+        raise ApiError("MightPulse sent an answer the bot couldn't read.")
 
     info = payload.get("alliance") if isinstance(payload.get("alliance"), dict) else {}
     roster = payload.get("roster")
@@ -83,7 +83,7 @@ def parse_roster(payload) -> tuple[list[dict], int | None]:
     raw = next((c for c in candidates if isinstance(c, list)), None)
     if raw is None:
         logger.warning(f"MightPulse: no member list in answer, keys: {sorted(payload)}")
-        raise RosterError("MightPulse's answer had no member list "
+        raise ApiError("MightPulse's answer had no member list "
                           f"(it contained: {', '.join(sorted(payload))[:200]}).")
 
     members = {}
@@ -104,24 +104,42 @@ def parse_roster(payload) -> tuple[list[dict], int | None]:
         }
     # An empty roster would make every stored member look like they had left.
     if not members:
-        raise RosterError("MightPulse returned an empty member list, so nothing was changed.")
+        raise ApiError("MightPulse returned an empty member list, so nothing was changed.")
     return list(members.values()), _positive_int(info.get("count"))
 
 
-async def fetch_roster(key: str, kid: int, tag: str) -> tuple[list[dict], int | None]:
-    headers = {"Accept": "application/json", "Authorization": f"Bearer {key}"}
+def _retry_delay(header) -> float:
+    """Seconds to wait after a 429; the per-minute bucket never needs much over a minute."""
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(roster_url(kid, tag), headers=headers,
-                                   timeout=REQUEST_TIMEOUT) as response:
-                if response.status != 200:
-                    raise RosterError(STATUS_MESSAGES.get(
-                        response.status, f"MightPulse answered with error {response.status}."))
-                payload = await response.json(content_type=None)
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
-        logger.warning(f"MightPulse request failed: {e}")
-        raise RosterError("Couldn't reach MightPulse. Try again later.") from e
-    return parse_roster(payload)
+        return min(max(float(header), 1.0), 65.0)
+    except (TypeError, ValueError):
+        return 60.0
+
+
+async def api_get(key: str, url: str, *, messages: dict | None = None,
+                  accept: tuple = (200,), retries: int = 0):
+    """GET a MightPulse URL and return its JSON; `retries` waits out rate limits."""
+    headers = {"Accept": "application/json", "Authorization": f"Bearer {key}"}
+    messages = {**STATUS_MESSAGES, **(messages or {})}
+    for attempt in range(retries + 1):
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, headers=headers, timeout=REQUEST_TIMEOUT) as response:
+                    if response.status == 429 and attempt < retries:
+                        delay = _retry_delay(response.headers.get("Retry-After"))
+                    elif response.status not in accept:
+                        raise ApiError(messages.get(
+                            response.status, f"MightPulse answered with error {response.status}."))
+                    else:
+                        return await response.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+            logger.warning(f"MightPulse request failed: {e}")
+            raise ApiError("Couldn't reach MightPulse. Try again later.") from e
+        await asyncio.sleep(delay)
+
+
+async def fetch_roster(key: str, kid: int, tag: str) -> tuple[list[dict], int | None]:
+    return parse_roster(await api_get(key, roster_url(kid, tag)))
 
 
 # ── storage ──────────────────────────────────────────────────────────────
@@ -224,7 +242,7 @@ def _save_power(conn, fid: int, old, new, when: str) -> None:
 def apply_roster(alliance_id: int, members: list[dict], expected: int | None = None) -> SyncResult:
     ok, locked_kid = resolve_alliance_kid(alliance_id)
     if not ok:
-        raise RosterError(KINGDOM_CHECK_UNAVAILABLE)
+        raise ApiError(KINGDOM_CHECK_UNAVAILABLE)
 
     result = SyncResult(roster_size=len(members),
                         partial=expected is not None and len(members) < expected)
@@ -430,7 +448,7 @@ class SyncPanelView(discord.ui.View):
         cog = self.members_view.cog.bot.get_cog("MightPulseSync")
         try:
             result = await cog.sync_alliance(self.alliance_id)
-        except RosterError as e:
+        except ApiError as e:
             await interaction.followup.send(f"{theme.deniedIcon} {e}", ephemeral=True)
             return
         self.missing = [] if result.partial else result.missing
@@ -498,7 +516,7 @@ class MightPulseSync(commands.Cog):
             setup = await asyncio.to_thread(get_alliance_setup, alliance_id)
             key = await asyncio.to_thread(get_api_key)
             if not setup or not key:
-                raise RosterError("Run Setup first: the kingdom, alliance tag and API key are needed.")
+                raise ApiError("Run Setup first: the kingdom, alliance tag and API key are needed.")
             await asyncio.to_thread(_mark, alliance_id, "last_attempt", datetime.now())
             members, expected = await fetch_roster(key, setup["kid"], setup["tag"])
             for member in members:
@@ -542,7 +560,7 @@ class MightPulseSync(commands.Cog):
                 embed = report_embed(name, result)
                 if result.missing:
                     embed.set_footer(text="To remove them: Manage Members > Sync from API > Sync Now.")
-            except RosterError as e:
+            except ApiError as e:
                 embed = discord.Embed(
                     title=f"{theme.deniedIcon} Monthly sync failed: {name}",
                     description=f"{e}\nThe bot tries again tomorrow.", color=theme.emColor2)
@@ -551,6 +569,18 @@ class MightPulseSync(commands.Cog):
                 logger.exception(f"MightPulse monthly sync failed for alliance {alliance_id}")
                 continue
             await self._notify(alliance_id, embed)
+            await self._snapshot_stats(alliance_id)
+
+    async def _snapshot_stats(self, alliance_id: int) -> None:
+        """Keep a monthly stats snapshot so Member Stats can show growth."""
+        # Imported here: mightpulse_insights imports this module.
+        from .mightpulse_insights import update_stats
+        try:
+            await update_stats(alliance_id)
+        except ApiError as e:
+            logger.warning(f"MightPulse monthly stats for alliance {alliance_id}: {e}")
+        except Exception:
+            logger.exception(f"MightPulse monthly stats failed for alliance {alliance_id}")
 
     @monthly_sync.before_loop
     async def before_monthly_sync(self):

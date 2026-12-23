@@ -67,7 +67,7 @@ def test_parse_roster_accepts_other_wrappers(payload):
 
 @pytest.mark.parametrize("payload", [None, {}, {"members": []}, {"members": [{"uid": 9}]}])
 def test_parse_roster_refuses_answers_without_members(payload):
-    with pytest.raises(sync.RosterError):
+    with pytest.raises(sync.ApiError):
         sync.parse_roster(payload)
 
 
@@ -146,9 +146,9 @@ def test_sync_alliance_records_success_only_when_the_fetch_works(monkeypatch):
         sync.set_api_key("kss_test")
 
         async def failing(*args):
-            raise sync.RosterError("nope")
+            raise sync.ApiError("nope")
         monkeypatch.setattr(sync, "fetch_roster", failing)
-        with pytest.raises(sync.RosterError):
+        with pytest.raises(sync.ApiError):
             await cog.sync_alliance(1)
         assert sync.get_alliance_setup(1)["last_sync"] is None
 

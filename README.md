@@ -36,3 +36,5 @@ This is unrelated to a Claude subscription — Claude Pro doesn't grant API acce
 **Manage Members → Sync from API** pulls an alliance's roster from [MightPulse](https://api.mightpulse.com/). It adds new members and updates names, Town Center levels, kingdoms and power. Members no longer in the roster are listed, and only removed if an admin confirms.
 
 Open **Setup** there to enter the kingdom number, alliance tag and (global admins only) your MightPulse API key. After the first successful sync it repeats every 30 days and reports to the alliance's log channel, or to the bot owner by DM if none is set.
+
+**Manage Members → Insights** uses the same key and only endpoints open to free keys: member power stats with growth (snapshotted by the monthly sync), troop tiers, members' placements in kingdom events, and a side-by-side comparison with another kingdom. Stats and troop updates cost one request per member.
